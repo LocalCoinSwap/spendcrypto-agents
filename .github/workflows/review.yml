@@ -26,7 +26,7 @@ jobs:
     # Not for drafts, and not for forks (each review costs money).
     if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       # Checks out the default branch (what pull_request_target does), never the PR.
       - uses: actions/checkout@v4
@@ -40,3 +40,4 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
+          REVIEW_FALLBACK: ${{ vars.REVIEW_FALLBACK }}
