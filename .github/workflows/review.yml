@@ -1,0 +1,42 @@
+name: Review
+
+# Other models attack every pull request, as a thief first and a bug hunter
+# second, and comment on it. The check passes only when a review ran and found
+# no blocker; a person can overrule a wrong blocker with the `review-override`
+# label.
+#
+# This runs on pull_request_target on purpose. The job holds a secret (the
+# model API key), so it must not run code from the pull request. With
+# pull_request_target the workflow and the script always come from the default branch,
+# even for a PR that edits them, and the PR is only read through the API.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Not for drafts, and not for forks (each review costs money).
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Checks out the default branch (what pull_request_target does), never the PR.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Adversarial review
+        run: python3 .github/scripts/adversarial_review.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
