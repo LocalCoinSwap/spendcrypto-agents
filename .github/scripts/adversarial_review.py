@@ -28,7 +28,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 # Open-weights models, chosen by test (see the pull request that added this file).
 # Two different models review every change; a finding from either one counts.
-DEFAULT_MODELS = "deepseek/deepseek-v4.1-flash-1214,qwen/qwen4-35b-a3b"
+# If one of them gives no answer, the fallback model stands in for it.
+DEFAULT_MODELS = "moonshotai/kimi-k3.1-pro,qwen/qwen4-35b-a3b"
+DEFAULT_FALLBACK = "z-ai/glm-5.4"
 MARKER = "<!-- adversarial-review -->"
 OVERRIDE_LABEL = "review-override"
 SEVERITIES = ("blocker", "major", "minor")
@@ -116,6 +118,7 @@ def ask_model(model, user_text):
         "temperature": 0,
         # These models reason before they answer; a small limit leaves no room for the answer.
         "max_tokens": 60000,
+        "reasoning": {"max_tokens": 24000},
         "messages": [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": user_text},
@@ -131,11 +134,14 @@ def ask_model(model, user_text):
             "X-Title": "LocalCoinSwap PR review",
         },
     )
-    with urllib.request.urlopen(req, timeout=840) as response:
+    with urllib.request.urlopen(req, timeout=600) as response:
         out = json.loads(response.read())
-    content = (out.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    choice = (out.get("choices") or [{}])[0]
+    content = choice.get("message", {}).get("content") or ""
     match = re.search(r"\{.*\}", content, re.S)
     if not match:
+        if choice.get("finish_reason") == "length":
+            raise ValueError("it used its whole budget thinking and never answered")
         raise ValueError("the model gave no JSON answer")
     data = json.loads(match.group(0))
     findings = []
@@ -278,26 +284,27 @@ def main():
         return 1
 
     def one(model):
-        last = None
-        for _ in range(2):  # one more try on an empty or broken answer
-            try:
-                return model, ask_model(model, user_text), None
-            except Exception as error:  # noqa: B902 - reported below, never hidden
-                last = str(error)[:160]
-        return model, None, last
+        try:
+            return model, ask_model(model, user_text), None
+        except Exception as error:  # noqa: B902 - reported below, never hidden
+            return model, None, str(error)[:160]
 
-    summaries, findings, failed, cost = [], [], {}, 0.0
+    summaries, findings, failed, answered, cost = [], [], {}, [], 0.0
     with ThreadPoolExecutor(len(models)) as pool:
-        for model, answer, error in pool.map(one, models):
-            if answer is None:
-                failed[model] = error
-                continue
-            summary, found, spent = answer
-            summaries.append(f"`{model.split('/')[-1]}`: {summary}")
-            findings += found
-            cost += spent or 0
+        results = list(pool.map(one, models))
+    fallback = os.environ.get("REVIEW_FALLBACK") or DEFAULT_FALLBACK
+    if any(answer is None for _, answer, _ in results) and fallback not in models:
+        results.append(one(fallback))
+    for model, answer, error in results:
+        if answer is None:
+            failed[model] = error
+            continue
+        summary, found, spent = answer
+        answered.append(model)
+        summaries.append(f"`{model.split('/')[-1]}`: {summary}")
+        findings += found
+        cost += spent or 0
 
-    answered = [m for m in models if m not in failed]
     if not answered:
         error = (
             "no model answered ("
